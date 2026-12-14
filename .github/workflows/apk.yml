@@ -1,8 +1,4 @@
-# The full apk.yml with PanVK support already integrated
-# Copy this to .github/workflows/apk.yml in your fork
-
 # SPDX-License-Identifier: GPL-3.0-or-later
-
 # Builds the Android app with every part (ikernel, fwprep, the GPU path, the speaker's driver,
 # the IPA installer and DNS bridge), as scripts/build-*.sh do by hand, and keeps it as the run's
 # artifact. A tag v* also puts it on that tag's release: a release made here is the latest at
@@ -25,7 +21,7 @@
 # `ios-kept` looks for it on a Linux runner, and where it is there (most changes touch none of
 # that) `ios` is skipped and `build` takes the kept parts. A new image of the Mac runner (its
 # macOS, its Xcode's build) is only met when one of those files next changes.
-name: APK
+name: Apple
 
 on:
   push:
@@ -34,14 +30,6 @@ on:
     paths-ignore: ['site/**', '**/*.md', '.github/workflows/site.yml', '.github/workflows/issues.yml', '.github/workflows/pr-review.yml', '.github/workflows/docker.yml', '.github/ISSUE_TEMPLATE/**', '.github/scripts/**', '.github/prompts/**']
   pull_request:
     paths-ignore: ['site/**', '**/*.md', '.github/workflows/site.yml', '.github/workflows/issues.yml', '.github/workflows/pr-review.yml', '.github/workflows/docker.yml', '.github/ISSUE_TEMPLATE/**', '.github/scripts/**', '.github/prompts/**']
-    # pull_request:
-    #   paths:
-    #     - 'gpu/patches/**'
-    #     - 'gpu/sources.lock'
-    #     - 'gpu/env.sh'
-    #     - 'scripts/gpu-sources.sh'
-    #     - 'scripts/test-gpu-patches.sh'
-    #     - '.github/workflows/gpu-patches.yml'
   workflow_dispatch:
     inputs:
       PANVK:
@@ -85,7 +73,7 @@ jobs:
             .github/workflows/apk.yml)
           [ -n "$INPUTS" ]
           echo "key=ios-$(echo "$INPUTS" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache@v6
         id: kept
         with:
           path: build/ios
@@ -186,7 +174,7 @@ jobs:
       # Only main, a tag and a run by hand keep theirs (below): a pull request reads main's and
       # keeps none of its own, as one is some 460 MB and the pull requests' together would push
       # main's out of the repository's 10 GB of caches.
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache@v6
         id: gpu
         with:
           path: |
@@ -200,7 +188,7 @@ jobs:
       # Turnip and what loads it (scripts/build-gpu.sh driver), built from the pinned Mesa and
       # libadrenotools: kept, and not built again where neither the pins, the shim nor what writes
       # its notices changed.
-      - uses: actions/cache/restart@v6
+      - uses: actions/cache@v6
         id: driver
         with:
           path: build/gpu/driver
@@ -248,7 +236,7 @@ jobs:
       # alike, and only after `ios` passed. Kept parts that went between ios-kept's look and this
       # (GitHub drops old caches) leave no artifact to take either, and the download fails: run
       # it again.
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache@v6
         id: kept
         with:
           path: build/ios
@@ -284,7 +272,7 @@ jobs:
       # == PANVK OR TURNIP DRIVER BUILD ==
       # ============================================================
       
-      - name: PanVK or Turnup (gpu-host --driver)
+      - name: PanVK or Turnip (gpu-host --driver)
         if: steps.driver.outputs.cache-hit != 'true'
         env:
           # Use input from workflow dispatch, fall back to secrets, fall back to empty
