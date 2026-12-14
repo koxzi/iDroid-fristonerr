@@ -2,11 +2,12 @@
   <img src="assets/idroid-logo.svg" alt="iDroid" width="96" height="96">
 </p>
 
-<h1 align="center">iDroid</h1>
+<h1 align="center">iDroid-FristOneRR</h1>
 
 <p align="center">
   Run unmodified iOS natively on Android, inside an ordinary app.<br>
-  No flashing. No root. No CPU emulation.
+  No flashing. No root. No CPU emulation. (Made by Nemotron 3.5 Ligtning Free with opencode)
+  Uses FristOneRR for Valhalla and Bifrost Mali GPUs
 </p>
 
 <p align="center">
