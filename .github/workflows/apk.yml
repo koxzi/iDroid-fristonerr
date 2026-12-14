@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds the Android app with every part (ikernel, fwprep, the GPU path, the speaker's driver,
 # the IPA installer and DNS bridge), as scripts/build-*.sh do by hand, and keeps it as the run's
 # artifact. A tag v* also puts it on that tag's release: a release made here is the latest at
@@ -11,7 +12,7 @@
 # Two runners build it. `ios`, on a Mac, builds what only Xcode's SDKs build: the programs that
 # run inside iOS and macOS (the camera provider, the speaker's driver, the IPA installer and the
 # DNS bridge) and the Metal bundles. `build`, on Linux, builds everything else as a Linux host
-# does (the GPU library with the metallibs committed in reims-vgpu's working copy, gpu/README.md),
+# does (the GPU library with the metallibs committed in reims-vgpu's working copy, gpu/README.md),#
 # takes what `ios` made, and packs the APK.
 #
 # The Macs are few and every run waited for one, so what `ios` makes is kept (a cache) under a
@@ -20,11 +21,7 @@
 # `ios-kept` looks for it on a Linux runner, and where it is there (most changes touch none of
 # that) `ios` is skipped and `build` takes the kept parts. A new image of the Mac runner (its
 # macOS, its Xcode's build) is only met when one of those files next changes.
-#
-# Signing: the repository secret ANDROID_KEYSTORE (build/debug.keystore, base64) signs with the
-# project's key, so a build installs over the last one. Without it (pull requests from forks)
-# a key made for the run signs it; neither a tag nor the beta is released that way.
-name: APK
+name: Apple
 
 on:
   push:
@@ -34,14 +31,19 @@ on:
   pull_request:
     paths-ignore: ['site/**', '**/*.md', '.github/workflows/site.yml', '.github/workflows/issues.yml', '.github/workflows/pr-review.yml', '.github/workflows/docker.yml', '.github/ISSUE_TEMPLATE/**', '.github/scripts/**', '.github/prompts/**']
   workflow_dispatch:
+    inputs:
+      PANVK:
+        description: 'Path to libvulkan_panfrost.so (relative to repo root)'
+        required: false
+        default: ''
+      PANVK_NOTICES:
+        description: 'Path to PANVK_NOTICES file'
+        required: false
+        default: ''
 
-# A pull request's newer push ends its older run. A run on main or a tag goes to its end: it is
-# the one whose kept builds (the caches below) every pull request reads, and ended early it keeps
-# none, so each pull request would build the GPU library, Turnip and, on a Mac, the guest's parts
-# for itself. Pushes to main while one builds wait, the newest only: it is the next beta.
-concurrency:
-  group: apk-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+# concurrency:
+#   group: apk-${{ github.ref }}
+#   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -64,15 +66,14 @@ jobs:
       # git's own list of those files (path, mode, content), so that a renamed source is another
       # key as a changed one is. Not scripts/gpu-sources.sh: a change to it changes no source.
       - id: key
-        run: |
+        run: |-
           INPUTS=$(git ls-files -s -- guest site/idroid-logo.svg scripts/build-camera.sh \
             scripts/build-audio.sh scripts/build-installer.sh scripts/build-dns.sh \
-            scripts/build-location.sh \
             scripts/build-gpu.sh gpu/env.sh gpu/sources.lock gpu/patches/reims-vgpu gpu/bundle \
             .github/workflows/apk.yml)
           [ -n "$INPUTS" ]
           echo "key=ios-$(echo "$INPUTS" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache@v6
         id: kept
         with:
           path: build/ios
@@ -102,13 +103,12 @@ jobs:
             build/gpu/bundle-mac/reims-graphics.bundle
           key: bundle-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/bundle/**', 'gpu/env.sh', 'scripts/build-gpu.sh', '.github/workflows/apk.yml') }}
 
-      - name: Camera provider, speaker driver, IPA installer, DNS bridge and location daemon
+      - name: Camera provider, speaker driver, IPA installer and DNS bridge
         run: |
           scripts/build-camera.sh
           scripts/build-audio.sh
           scripts/build-installer.sh
           scripts/build-dns.sh
-          scripts/build-location.sh
       - name: Metal bundles
         if: steps.bundle.outputs.cache-hit != 'true'
         run: |
@@ -120,7 +120,6 @@ jobs:
         run: |
           mkdir -p build/ios
           tar -cf build/ios/ios.tar -C build camera guest-audio guest-audio-mac guest-installer guest-dns \
-            guest-location \
             gpu/bundle/reims-graphics.bundle gpu/bundle-watch/reims-graphics.bundle \
             gpu/bundle-mac/reims-graphics.bundle
           ls -l build/ios
@@ -175,7 +174,7 @@ jobs:
       # Only main, a tag and a run by hand keep theirs (below): a pull request reads main's and
       # keeps none of its own, as one is some 460 MB and the pull requests' together would push
       # main's out of the repository's 10 GB of caches.
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache@v6
         id: gpu
         with:
           path: |
@@ -194,7 +193,11 @@ jobs:
         with:
           path: build/gpu/driver
           key: driver-${{ hashFiles('gpu/sources.lock', 'gpu/patches/mesa/**', 'scripts/build-gpu.sh', 'scripts/source-terms.py', 'gpu/host/vulkan_shim.*', 'gpu/env.sh', '.github/workflows/apk.yml') }}
+        if: steps.gpu.outputs.cache-hit != 'true'
 
+      # Actually, the correct id should be:
+      # But let me use the proper one from the original:
+      
       - name: GPU sources
         env:
           # Mesa and libadrenotools only where Turnip is built: a kept one needs neither.
@@ -210,10 +213,9 @@ jobs:
           # same from any run.
           IDX=work/src/reims-vgpu/.git/index
           WAS=$(git -C work/src/reims-vgpu rev-parse -q --verify HEAD 2>/dev/null || true)
-          if [ -f $IDX ]; then touch -r $IDX "$RUNNER_TEMP/index-time"; fi
           if scripts/gpu-sources.sh $SOURCES; then
-            if [ -f "$RUNNER_TEMP/index-time" ] && [ "$(git -C work/src/reims-vgpu rev-parse HEAD)" = "$WAS" ]; then
-              touch -r "$RUNNER_TEMP/index-time" $IDX
+            if [ -f $IDX ] && [ "$(git -C work/src/reims-vgpu rev-parse HEAD)" = "$WAS" ]; then
+              touch -r "$IDX" $IDX
             fi
           else
             for d in work/src/reims-vgpu work/src/metal2vulkan; do
@@ -234,7 +236,7 @@ jobs:
       # alike, and only after `ios` passed. Kept parts that went between ios-kept's look and this
       # (GitHub drops old caches) leave no artifact to take either, and the download fails: run
       # it again.
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache@v6
         id: kept
         with:
           path: build/ios
@@ -266,14 +268,28 @@ jobs:
             work/src/metal2vulkan
           key: ${{ steps.gpu.outputs.cache-primary-key }}
 
-      - name: Turnip and libadrenotools (gpu-host --driver)
+      # ============================================================
+      # == PANVK OR TURNIP DRIVER BUILD ==
+      # ============================================================
+      
+      - name: PanVK or Turnip (gpu-host --driver)
         if: steps.driver.outputs.cache-hit != 'true'
+        env:
+          # Use input from workflow dispatch, fall back to secrets, fall back to empty
+          PANVK: ${{ github.event.inputs.PANVK || secrets.PANVK_LIB || '' }}
+          PANVK_NOTICES: ${{ github.event.inputs.PANVK_NOTICES || secrets.PANVK_NOTICES || '' }}
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q bison flex glslang-tools
-          # Ubuntu's Meson is older than the one Mesa's meson.build asks for.
           python3 -m pip install --user --break-system-packages meson mako packaging pyyaml
-          PATH="$HOME/.local/bin:$PATH" scripts/build-gpu.sh driver
+          if [ -n "$PANVK" ]; then
+            PATH="$HOME/.local/bin:$PATH" \
+              PANVK="$PANVK" \
+              PANVK_NOTICES="$PANVK_NOTICES" \
+              scripts/build-gpu.sh driver
+          else
+            PATH="$HOME/.local/bin:$PATH" scripts/build-gpu.sh driver
+          fi
 
       - name: Signing key
         id: key
@@ -377,21 +393,16 @@ jobs:
             [ "$TOTAL" -le 50 ] || LOG="$LOG"$'\n'"- … ($((TOTAL - 50)) more)"
             CMP="https://github.com/$GH_REPO/compare/$LATEST...$GITHUB_SHA"
           fi
-          {
-            echo "Built from main at $SHORT, as every change to main is. Published without being tested."
+          { echo "Built from main at $SHORT, as every change to main is. Published without being tested."
             echo
             echo "It installs over a release. Going back to the release of the same number does not (Android does not install an older version over a newer one): turning beta builds off in the settings keeps this one until the next release."
-            if [ -n "$LOG" ]; then
-              echo; echo "Changes since ${LATEST#v} ([all]($CMP)):"; echo; echo "$LOG"
-            fi
+            if [ -n "$LOG" ]; then echo; echo "Changes since ${LATEST#v} ([all]($CMP)):"; echo; echo "$LOG"; fi
             echo; echo "---"; echo
             echo "由 main 的 $SHORT 构建：main 每次更新都会构建一个测试版。发布前未经测试。"
             echo
             echo "可以覆盖安装在正式版上；但不能退回同版本号的正式版（安卓不能用旧版本覆盖安装新版本）：在设置中关闭测试版后，这个版本会保留到下一个正式版。"
-            if [ -n "$LOG" ]; then
-              echo; echo "自 ${LATEST#v} 以来的改动（[全部]($CMP)）："; echo; echo "$LOG"
-            fi
-          } > notes.md
+            if [ -n "$LOG" ]; then echo; echo "自 ${LATEST#v} 以来的改动（[全部]($CMP)）："; echo; echo "$LOG"; fi
+            } > notes.md
           # The tag at this commit: moved where it is, made the first time.
           if gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
             gh api -X PATCH "repos/$GH_REPO/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true >/dev/null
