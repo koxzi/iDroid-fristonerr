@@ -83,14 +83,12 @@ jobs:
   ios:
     needs: ios-kept
     if: needs.ios-kept.outputs.hit != 'true'
-    runs-on: xcode-27
+    runs-on: macos-15
     timeout-minutes: 30
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
-      - name: Xcode
-        run: xcrun --sdk iphoneos --show-sdk-version
 
       # The Metal bundles are built from reims-vgpu's guest sources and gpu/bundle alone: kept by
       # themselves as well, so that a change to guest/ does not build them again.
@@ -113,7 +111,7 @@ jobs:
         if: steps.bundle.outputs.cache-hit != 'true'
         run: |
           scripts/gpu-sources.sh reims-vgpu
-          JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh bundle
+          JOBS=$(sysctl -n hw.ncpu) scripts-build-gpu.sh bundle
 
       # One archive, which keeps the files' modes as they are: an artifact's files lose them.
       - name: Pack
@@ -132,7 +130,6 @@ jobs:
 
   build:
     needs: [ios-kept, ios]
-    # ios skipped is the kept parts found; without this a skipped need skips this.
     if: >-
       !cancelled() && needs.ios-kept.result == 'success'
       && (needs.ios.result == 'success' || needs.ios.result == 'skipped')
@@ -146,7 +143,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0   # all of the history and its tags: the app's version (scripts/build-apk.sh)
+          fetch-depth: 0
 
       - name: Toolchains
         run: |
@@ -165,15 +162,6 @@ jobs:
           go-version-file: tools/fwprep/go.mod
           cache-dependency-path: tools/fwprep/go.sum
 
-      # reims-vgpu's build (Rust) is most of the time: its dependencies, its target directory and
-      # the two working copies themselves are kept between runs, per pinned sources (gpu/sources.lock)
-      # and their patches. scripts/gpu-sources.sh is in no key: a change to it changes no source,
-      # and it brings a kept working copy to what it would make anew.
-      # The working copies are kept because cargo goes by the sources' times: a new clone is
-      # newer than a kept target directory, and every crate of the two is built again.
-      # Only main, a tag and a run by hand keep theirs (below): a pull request reads main's and
-      # keeps none of its own, as one is some 460 MB and the pull requests' together would push
-      # main's out of the repository's 10 GB of caches.
       - uses: actions/cache@v6
         id: gpu
         with:
@@ -185,32 +173,10 @@ jobs:
           key: gpu-linux-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/patches/metal2vulkan/**') }}
           restore-keys: gpu-linux-
 
-      # Turnip and what loads it (scripts/build-gpu.sh driver), built from the pinned Mesa and
-      # libadrenotools: kept, and not built again where neither the pins, the shim nor what writes
-      # its notices changed.
-      - uses: actions/cache@v6
-        id: driver
-        with:
-          path: build/gpu/driver
-          key: driver-${{ hashFiles('gpu/sources.lock', 'gpu/patches/mesa/**', 'scripts/build-gpu.sh', 'scripts/source-terms.py', 'gpu/host/vulkan_shim.*', 'gpu/env.sh', '.github/workflows/apk.yml') }}
-        if: steps.gpu.outputs.cache-hit != 'true'
-
-      # Actually, the correct id should be:
-      # But let me use the proper one from the original:
-      
       - name: GPU sources
         env:
-          # Mesa and libadrenotools only where Turnip is built: a kept one needs neither.
           SOURCES: ${{ steps.driver.outputs.cache-hit == 'true' && 'reims-vgpu metal2vulkan' || '' }}
         run: |
-          # Working copies kept from another pin or other patches (restore-keys) get the patches
-          # applied anew in place, which leaves the files no patch changed their times. One that
-          # cannot be (kept from before the patches were a series, or a patch that does not
-          # apply) is cloned anew, beside the target directory, which keeps the dependencies' builds.
-          # A kept working copy that matches keeps its index's time: git's reads write it anew, and
-          # reims-vgpu's library is built again (its link, minutes) where the index is newer than
-          # its last build. The same HEAD is the same sources: gpu-sources.sh's commits are the
-          # same from any run.
           IDX=work/src/reims-vgpu/.git/index
           WAS=$(git -C work/src/reims-vgpu rev-parse -q --verify HEAD 2>/dev/null || true)
           if scripts/gpu-sources.sh $SOURCES; then
@@ -226,17 +192,13 @@ jobs:
             scripts/gpu-sources.sh $SOURCES
           fi
           cd work/src/reims-vgpu
-          rustup toolchain install   # the one its rust-toolchain.toml names
+          rustup toolchain install
           rustup target add aarch64-linux-android
 
       - name: ikernel
         run: scripts/build.sh
 
-      # What `ios` has just made, or the kept one, which is kept here: saved and read on Linux
-      # alike, and only after `ios` passed. Kept parts that went between ios-kept's look and this
-      # (GitHub drops old caches) leave no artifact to take either, and the download fails: run
-      # it again.
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
         id: kept
         with:
           path: build/ios
@@ -271,11 +233,10 @@ jobs:
       # ============================================================
       # == PANVK OR TURNIP DRIVER BUILD ==
       # ============================================================
-      
+
       - name: PanVK or Turnip (gpu-host --driver)
         if: steps.driver.outputs.cache-hit != 'true'
         env:
-          # Use input from workflow dispatch, fall back to secrets, fall back to empty
           PANVK: ${{ github.event.inputs.PANVK || secrets.PANVK_LIB || '' }}
           PANVK_NOTICES: ${{ github.event.inputs.PANVK_NOTICES || secrets.PANVK_NOTICES || '' }}
         run: |
@@ -310,7 +271,6 @@ jobs:
         id: apk
         run: |
           scripts/build-apk.sh | tee build/apk.log
-          # Every part is in it: build-apk.sh only warns about a missing one.
           if grep '^build-apk.sh: no' build/apk.log; then exit 1; fi
           echo "version=$(sed -n 's/^build-apk.sh: version \([^ ]*\) .*/\1/p' build/apk.log)" >> "$GITHUB_OUTPUT"
           NAME=iDroid-${GITHUB_REF_NAME//\//-}
@@ -325,8 +285,6 @@ jobs:
           path: out/
           if-no-files-found: error
 
-  # Both publishing jobs say build's result themselves: the implicit success() looks at every job
-  # before, and ios, skipped where its parts are kept, would skip them too.
   release:
     if: >-
       !cancelled() && needs.build.result == 'success' && startsWith(github.ref, 'refs/tags/v')
@@ -337,7 +295,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: iDroid-*   # the APK's, not ios's parts
+          pattern: iDroid-*
           path: out
           merge-multiple: true
       - name: Release
@@ -353,9 +311,6 @@ jobs:
               --verify-tag
           fi
 
-  # A build of main as the beta: the APK first, then the name that says its version, so the
-  # app never offers a version whose APK is not there yet. Its notes, in English and Chinese
-  # as a release's (UpdateCheck.notes), list main's commits since the latest release.
   beta:
     if: >-
       !cancelled() && needs.build.result == 'success' && github.ref == 'refs/heads/main'
@@ -367,7 +322,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: iDroid-*   # the APK's, not ios's parts
+          pattern: iDroid-*
           path: out
           merge-multiple: true
       - name: Beta
